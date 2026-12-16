@@ -2295,15 +2295,37 @@ def build_branch(args):
             if args.merge_branch_name is False:
                 merge_branch_name = detected_base
         elif base != detected_base:
-            log.error(f"Provided --base '{base}' does not match the target base branch '{detected_base}' of the PRs!")
-            sys.exit(1)
+            # Allow a release tag (e.g. v19.2.7) pinned to the PRs' target branch.
+            # `base` is kept as the literal value given (the tag), so branch/QA-release
+            # naming reflects the exact pinned ref, not the auto-detected branch name.
+            try:
+                # Unconditionally fetch both refs (args.always_fetch isn't set True until
+                # later, and a stale local branch ref here would give a false negative).
+                base_commit = resolve_ref(G, base, BASE_REMOTE_URL, True)
+                branch_commit = resolve_ref(G, detected_base, BASE_REMOTE_URL, True)
+                is_on_branch = G.is_ancestor(base_commit, branch_commit)
+            except (git.exc.GitCommandError, ValueError):
+                is_on_branch = False
+            if not is_on_branch:
+                log.error(f"Provided --base '{base}' does not match the target base branch '{detected_base}' of the PRs!")
+                sys.exit(1)
+            log.info(f"Base '{base}' is a point on branch '{detected_base}' -- proceeding with the pinned ref.")
 
     if args.integration:
         if not base or base == 'HEAD':
             log.error("--integration requires a valid base branch (auto-detected or provided via --base)")
             sys.exit(1)
         log.info(f"Integration workflow enabled. Applying defaults for base '{base}'...")
-        args.branch_release = args.branch_release or base
+        if args.branch_release is None:
+            # Keep the literal tag for naming clarity (so shaman/tracker reflect
+            # the exact pinned ref), but also embed the detected base branch so
+            # ceph-build's Jenkins trigger -- which infers the DISTROS build
+            # matrix by regex-matching the branch name against known release
+            # names (tentacle, squid, ...) -- still recognizes the family.
+            # Without this, a tag-only suffix like "-v20.2.5" falls through to
+            # ceph-trigger-build's `default:` case and picks up distros (e.g.
+            # resolute/26.04) that aren't valid for this release yet.
+            args.branch_release = base if base == detected_base else f"{base}-{detected_base}"
         args.qa_release = args.qa_release or base
         args.credits = False
         args.always_fetch = True
